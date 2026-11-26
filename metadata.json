@@ -1,0 +1,6 @@
+{
+  "name": "Indispense Fix - Marketplace de Manutenção Condominial",
+  "description": "Plataforma para síndicos e administradoras de condomínios residenciais e comerciais: contratação de manutenção predial com pagamento protegido em garantia (Escrow).",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

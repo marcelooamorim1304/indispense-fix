@@ -1,0 +1,101 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 800 600" width="800" height="600" fill="none">
+  <defs>
+    <!-- Background glow / soft radial -->
+    <radialGradient id="bgGlow" cx="50%" cy="45%" r="60%">
+      <stop offset="0%" stop-color="#FFFFFF" />
+      <stop offset="70%" stop-color="#F9FBFC" />
+      <stop offset="100%" stop-color="#EFF4F7" />
+    </radialGradient>
+
+    <!-- Main 3D Teal Metallic Gradient -->
+    <linearGradient id="tealGrad1" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#289AA8" />
+      <stop offset="30%" stop-color="#177585" />
+      <stop offset="70%" stop-color="#0E505E" />
+      <stop offset="100%" stop-color="#08313B" />
+    </linearGradient>
+
+    <!-- Highlight Curved Gradient for Top Surfaces -->
+    <linearGradient id="tealHighlight" x1="15%" y1="0%" x2="85%" y2="100%">
+      <stop offset="0%" stop-color="#42C4D3" />
+      <stop offset="25%" stop-color="#2299A8" />
+      <stop offset="65%" stop-color="#11616F" />
+      <stop offset="100%" stop-color="#083742" />
+    </linearGradient>
+
+    <!-- Secondary Bevel Gradient -->
+    <linearGradient id="tealBevel" x1="0%" y1="50%" x2="100%" y2="50%">
+      <stop offset="0%" stop-color="#37B6C5" />
+      <stop offset="50%" stop-color="#1A8090" />
+      <stop offset="100%" stop-color="#0B4754" />
+    </linearGradient>
+
+    <!-- Deep Shadow Gradient -->
+    <linearGradient id="shadowGrad" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#08323C" />
+      <stop offset="100%" stop-color="#03161B" />
+    </linearGradient>
+
+    <!-- Subtle Drop Shadow -->
+    <filter id="dropShadow" x="-15%" y="-15%" width="130%" height="130%">
+      <feDropShadow dx="0" dy="12" stdDeviation="14" flood-color="#06232A" flood-opacity="0.22" />
+      <feDropShadow dx="0" dy="4" stdDeviation="6" flood-color="#06232A" flood-opacity="0.14" />
+    </filter>
+  </defs>
+
+  <g filter="url(#dropShadow)">
+    <!-- Outer Ring / Circle Band -->
+    <!-- The outer circle ring is angled and sweeps around with 3D bevels -->
+    <path d="M 400 135 C 475 135 536 195 538 270 C 539 315 515 355 480 380 C 440 408 385 412 340 395 C 285 375 250 315 258 250 C 265 190 325 137 400 135 Z M 400 178 C 345 178 300 220 296 270 C 292 315 320 355 365 366 C 405 376 450 360 475 328 C 495 302 498 268 485 240 C 475 220 460 205 440 195 C 428 185 415 178 400 178 Z" 
+          fill="url(#tealGrad1)" />
+
+    <!-- Letter i: Dot -->
+    <circle cx="350" cy="158" r="17" fill="url(#tealHighlight)" />
+    <circle cx="346" cy="154" r="5" fill="#7CE8F4" opacity="0.6" />
+
+    <!-- Letter i: Stem running down -->
+    <path d="M 334 195 C 334 186 341 180 350 180 C 359 180 366 186 366 195 L 366 345 C 366 358 355 368 342 365 C 336 363 334 355 334 345 Z" 
+          fill="url(#tealHighlight)" />
+
+    <!-- Letter F: Top horizontal sweeping wing -->
+    <path d="M 382 142 C 400 136 430 135 480 135 C 530 135 558 136 572 142 C 585 148 586 162 575 172 C 560 183 540 184 495 184 L 415 184 C 395 184 382 170 382 142 Z" 
+          fill="url(#tealHighlight)" />
+    <!-- Top wing highlight gleam -->
+    <path d="M 420 144 C 455 141 510 141 555 146 C 564 148 565 155 555 158 C 520 162 460 162 420 158 Z" 
+          fill="#55D4E3" opacity="0.4" />
+
+    <!-- Letter F: Central Column curving from top -->
+    <path d="M 405 155 C 418 155 425 165 425 180 L 425 340 C 425 370 395 385 370 365 C 385 355 390 340 390 320 L 390 180 C 390 165 395 155 405 155 Z" 
+          fill="url(#tealGrad1)" />
+
+    <!-- Letter F: Middle Arm branching into precision Mechanical Wrench (Chave de Boca) -->
+    <!-- The arm sweeps rightwards and slightly up, forming the open jaw wrench head -->
+    <path d="M 415 235 C 435 235 455 245 470 260 C 485 272 505 278 528 276 L 528 258 C 528 252 534 248 540 250 L 565 260 C 572 263 574 272 568 277 L 555 288 C 550 292 550 298 555 302 L 568 313 C 574 318 572 327 565 330 L 540 340 C 534 342 528 338 528 332 L 528 314 C 498 316 472 304 455 285 C 445 275 430 265 415 265 Z" 
+          fill="url(#tealHighlight)" />
+          
+    <!-- Inner wrench jaw cutout contour for authentic mechanical wrench look -->
+    <path d="M 532 284 L 548 290 C 551 292 552 296 550 299 L 548 300 C 546 303 543 305 540 304 L 532 300 Z" 
+          fill="#062329" opacity="0.6" />
+  </g>
+
+  <!-- Typography: INDISPENSE FIX -->
+  <g id="logoText">
+    <!-- INDISPENSE in bold petrol navy/teal -->
+    <text x="380" y="468" 
+          font-family="system-ui, -apple-system, BlinkMacSystemFont, 'Montserrat', 'Inter', 'Segoe UI', sans-serif" 
+          font-size="46" 
+          font-weight="900" 
+          letter-spacing="5" 
+          fill="#0C3847" 
+          text-anchor="end">INDISPENSE</text>
+
+    <!-- FIX in vibrant orange -->
+    <text x="400" y="468" 
+          font-family="system-ui, -apple-system, BlinkMacSystemFont, 'Montserrat', 'Inter', 'Segoe UI', sans-serif" 
+          font-size="46" 
+          font-weight="900" 
+          letter-spacing="5" 
+          fill="#F28020" 
+          text-anchor="start">FIX</text>
+  </g>
+</svg>
