@@ -9,6 +9,8 @@ import {
 } from '../../lib/escrow';
 import { AnimatedCheck, CountUp } from '../common/motion';
 import { printReceipt } from '../payment/Receipt';
+import { StoredFileChip } from '../common/StoredFileChip';
+import { displayFileName } from '../../data/mappers';
 
 // Painéis deste arquivo são do SÍNDICO: nenhuma menção à taxa da plataforma nem ao valor líquido do técnico.
 
@@ -197,9 +199,7 @@ export const ApprovalPanel: React.FC<{ job: ContractJob; onApproved?: () => void
           {!!job.completionProofPhotos?.length && (
             <div className="mt-2 flex flex-wrap gap-1.5">
               {job.completionProofPhotos.map(f => (
-                <span key={f} className="text-xs bg-surface border border-line rounded-md px-2 py-1 text-ink-soft flex items-center gap-1">
-                  <FileText className="w-3.5 h-3.5 text-muted" /> {f}
-                </span>
+                <StoredFileChip key={f} file={f} className="bg-surface border-line text-ink-soft" />
               ))}
             </div>
           )}
@@ -261,6 +261,7 @@ const DisputeModalInner: React.FC<{ job: ContractJob; onClose: () => void }> = (
   const [reason, setReason] = useState('');
   const [description, setDescription] = useState('');
   const [photo, setPhoto] = useState<string>('');
+  const [photoFile, setPhotoFile] = useState<File | undefined>(undefined);
   const [error, setError] = useState('');
   const fileRef = useRef<HTMLInputElement>(null);
 
@@ -274,7 +275,7 @@ const DisputeModalInner: React.FC<{ job: ContractJob; onClose: () => void }> = (
     e.preventDefault();
     if (!reason) return setError('Escolha o motivo.');
     if (description.trim().length < 10) return setError('Descreva o problema em pelo menos 10 caracteres.');
-    openDispute(job.id, { reason, description: description.trim(), photo: photo || undefined });
+    openDispute(job.id, { reason, description: description.trim(), photo: photo || undefined, photoFile });
     onClose();
   };
 
@@ -316,7 +317,7 @@ const DisputeModalInner: React.FC<{ job: ContractJob; onClose: () => void }> = (
             />
           </label>
           <div>
-            <input ref={fileRef} type="file" accept="image/*" className="hidden" onChange={e => { setPhoto(e.target.files?.[0]?.name ?? ''); e.target.value = ''; }} />
+            <input ref={fileRef} type="file" accept="image/*" className="hidden" onChange={e => { const f = e.target.files?.[0]; setPhoto(f?.name ?? ''); setPhotoFile(f); e.target.value = ''; }} />
             <button type="button" onClick={() => fileRef.current?.click()} className="px-3 py-2 rounded-lg border border-dashed border-line-strong hover:bg-subtle text-sm text-ink-soft flex items-center gap-2 cursor-pointer">
               <Camera className="w-4 h-4 text-muted" /> {photo ? photo : 'Anexar foto (opcional)'}
             </button>
@@ -369,7 +370,7 @@ export const DisputePanel: React.FC<{ job: ContractJob }> = ({ job }) => {
           <dt className="text-muted">Motivo</dt>
           <dd className="text-ink font-medium">{d.reason}</dd>
           <dt className="text-muted">O que você relatou</dt>
-          <dd className="text-ink-soft">{d.description}{d.photo && <span className="text-muted"> · foto: {d.photo}</span>}</dd>
+          <dd className="text-ink-soft">{d.description}{d.photo && <span className="text-muted"> · foto: {displayFileName(d.photo)}</span>}</dd>
           <dt className="text-muted">Aberta em</dt>
           <dd className="text-ink-soft">{formatDateTime(d.openedAt)}</dd>
           <dt className="text-muted">Prazo da decisão</dt>

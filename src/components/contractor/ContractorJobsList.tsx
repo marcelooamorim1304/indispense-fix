@@ -6,6 +6,7 @@ import { ServiceChatModal } from '../chat/ServiceChatModal';
 import { ReviewModal } from './ReviewModal';
 import { Reveal } from '../common/motion';
 import { EscrowBadge, ContractorFinanceSummary } from '../escrow/EscrowPanels';
+import { getStatusPedido } from '../../data/status';
 
 interface ContractorJobsListProps {
   /** Abre o pedido em "Ordens ativas" (detalhe, aprovação e pagamento) */
@@ -13,18 +14,6 @@ interface ContractorJobsListProps {
 }
 
 const IN_PROGRESS: JobStatus[] = ['triagem_indispense', 'solicitado', 'em_negociacao', 'agendado', 'tecnico_a_caminho', 'em_execucao'];
-
-const SERVICE_STATUS: Record<JobStatus, string> = {
-  triagem_indispense: 'Recebido',
-  solicitado: 'Recebido',
-  em_negociacao: 'Aguardando confirmação',
-  agendado: 'Agendado',
-  tecnico_a_caminho: 'Técnico a caminho',
-  em_execucao: 'Em execução',
-  aguardando_vistoria: 'Aguardando sua aprovação',
-  concluido: 'Concluído',
-  cancelado: 'Cancelado',
-};
 
 type Filter = 'all' | 'active' | 'inspection' | 'disputed' | 'completed';
 
@@ -99,7 +88,7 @@ export const ContractorJobsList: React.FC<ContractorJobsListProps> = ({ onTrack 
                   <div className="flex flex-col md:flex-row md:items-start justify-between gap-4">
                     <div className="min-w-0 flex-1">
                       <div className="flex items-center gap-2 flex-wrap text-xs">
-                        <span className="text-ink-soft font-medium">{SERVICE_STATUS[job.status]}</span>
+                        <span className="text-ink-soft font-medium">{getStatusPedido(job, 'sindico').label}</span>
                         <span className="text-faint">·</span>
                         <span className="text-faint">#{job.id.replace('job-', '')}</span>
                       </div>

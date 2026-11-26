@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { useApp } from '../../context/AppContext';
 import { ContractJob } from '../../types';
+import { getStatusPedido } from '../../data/status';
 import {
   Building,
   Calendar,
@@ -85,6 +86,8 @@ export const RequestsManager: React.FC = () => {
   const [completingJob, setCompletingJob] = useState<ContractJob | null>(null);
   const [completionNotes, setCompletionNotes] = useState('');
   const [completionFiles, setCompletionFiles] = useState<string[]>([]);
+  // arquivos reais escolhidos (sobem para o Storage quando o Supabase está ligado)
+  const realFiles = React.useRef<File[]>([]);
   const fileInputRef = React.useRef<HTMLInputElement>(null);
 
   const currentList = activeTab === 'pending' ? pendingRequests : activeTab === 'active' ? activeJobs : completedJobs;
@@ -95,11 +98,13 @@ export const RequestsManager: React.FC = () => {
     submitJobCompletion(
       completingJob.id,
       completionNotes.trim(),
-      completionFiles.length ? completionFiles : undefined
+      completionFiles.length ? completionFiles : undefined,
+      realFiles.current.filter(f => completionFiles.includes(f.name)),
     );
     setCompletingJob(null);
     setCompletionNotes('');
     setCompletionFiles([]);
+    realFiles.current = [];
   };
 
   const tabClass = (tab: typeof activeTab) =>
@@ -268,7 +273,7 @@ export const RequestsManager: React.FC = () => {
                     {job.status === 'aguardando_vistoria' && (
                       <span className="text-xs font-medium text-emerald-800 flex items-center gap-1.5 bg-emerald-50 px-3 py-2 rounded-lg border border-emerald-200">
                         <Clock className="w-3.5 h-3.5" />
-                        {job.escrowPayment.status === 'em_contestacao' ? 'Síndico relatou um problema · em mediação' : 'Aguardando aprovação do síndico (até 3 dias)'}
+                        {getStatusPedido(job, 'prestador').key === 'em_contestacao' ? 'Síndico relatou um problema · em mediação' : 'Aguardando aprovação do síndico (até 3 dias)'}
                       </span>
                     )}
 
@@ -346,7 +351,9 @@ export const RequestsManager: React.FC = () => {
                   accept="image/*,.pdf"
                   className="hidden"
                   onChange={(e) => {
-                    const names = Array.from(e.target.files ?? []).map((f) => f.name);
+                    const picked = Array.from(e.target.files ?? []);
+                    const names = picked.map((f) => f.name);
+                    realFiles.current = [...realFiles.current, ...picked].slice(0, 8);
                     if (names.length) setCompletionFiles((prev) => [...prev, ...names].slice(0, 8));
                     e.target.value = '';
                   }}

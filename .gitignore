@@ -8,3 +8,6 @@ coverage/
 .env*
 !.env.example
 .netlify/
+# segredos (ja cobertos por .env*, explicitos por clareza)
+.env
+.env.local

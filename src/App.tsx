@@ -23,6 +23,7 @@ import { UserRole, NotificationItem } from './types';
 import { useSmoothScroll, scrollToTop } from './lib/smoothScroll';
 import { WelcomeScreen } from './components/welcome/WelcomeScreen';
 import { AppErrorBoundary } from './components/common/AppErrorBoundary';
+import { DataStatusPill } from './components/common/DataStatusPill';
 
 /** Novas notificações do usuário logado aparecem como toast (sonner) */
 const useNotificationToasts = (userId: string | undefined, notifications: NotificationItem[]) => {
@@ -269,6 +270,7 @@ export default function App() {
       <AppErrorBoundary>
         <AppProvider>
           <AppContent />
+          <DataStatusPill />
         </AppProvider>
       </AppErrorBoundary>
       {/* Notificações do sistema inteiro: canto inferior direito, acima do botão "Precisa de ajuda?",

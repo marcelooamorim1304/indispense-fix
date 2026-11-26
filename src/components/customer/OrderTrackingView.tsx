@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { useApp, formatBRL, formatSchedule, toLocalISODate } from '../../context/AppContext';
 import { ContractJob, JobStatus } from '../../types';
+import { getStatusPedido } from '../../data/status';
 import { ArrowLeft, MessageSquare, MapPin, CalendarDays, Check, ClipboardCheck, Star, History, Wrench, AlertTriangle } from 'lucide-react';
 import { ServiceChatModal } from '../chat/ServiceChatModal';
 import { ReviewModal } from '../contractor/ReviewModal';
@@ -97,7 +98,7 @@ export const OrderTrackingView: React.FC<OrderTrackingViewProps> = ({ selectedJo
   const pay = job.escrowPayment;
   const cancelled = job.status === 'cancelado';
   const awaitingPayment = pay.status === 'pendente_pagamento' && !cancelled;
-  const disputed = pay.status === 'em_contestacao';
+  const disputed = getStatusPedido(job, 'sindico').key === 'em_contestacao';
   const headline = disputed
     ? { title: 'Em contestação', text: 'Você relatou um problema. O pagamento fica retido até a mediação.' }
     : job.status === 'concluido' && pay.status === 'reembolsado_parcial'

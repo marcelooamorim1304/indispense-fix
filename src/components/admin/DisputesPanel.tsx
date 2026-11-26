@@ -6,6 +6,7 @@ import { useApp, formatBRL } from '../../context/AppContext';
 import type { ContractJob } from '../../types';
 import { disputeDeadline } from '../escrow/EscrowPanels';
 import { formatDateTime } from '../../lib/escrow';
+import { StoredFileChip } from '../common/StoredFileChip';
 
 type Outcome = 'liberar' | 'parcial' | 'total';
 
@@ -155,7 +156,7 @@ const DisputeDetail: React.FC<{ job: ContractJob; onBack: () => void }> = ({ job
             <div>
               <dt className="text-xs text-muted">Fotos</dt>
               <dd>{d.photo
-                ? <span className="inline-flex items-center gap-1.5 text-xs bg-subtle border border-line rounded-md px-2 py-1 text-ink-soft"><Camera className="w-3.5 h-3.5" /> {d.photo}</span>
+                ? <StoredFileChip file={d.photo} kind="photo" />
                 : <span className="text-xs text-muted">Nenhuma foto anexada</span>}</dd>
             </div>
           </dl>
@@ -163,9 +164,7 @@ const DisputeDetail: React.FC<{ job: ContractJob; onBack: () => void }> = ({ job
         <Box title="Laudo do técnico" icon={FileText}>
           <p className="text-sm text-ink-soft">{job.completionNotes || 'O técnico não enviou observações.'}</p>
           <div className="mt-3 flex flex-wrap gap-1.5">
-            {(job.completionProofPhotos ?? []).map(f => (
-              <span key={f} className="inline-flex items-center gap-1.5 text-xs bg-subtle border border-line rounded-md px-2 py-1 text-ink-soft"><FileText className="w-3.5 h-3.5" /> {f}</span>
-            ))}
+            {(job.completionProofPhotos ?? []).map(f => <StoredFileChip key={f} file={f} />)}
             {!job.completionProofPhotos?.length && <span className="text-xs text-muted">Sem anexos</span>}
           </div>
           <p className="mt-3 text-xs text-muted">Pagamento: {formatBRL(p.amount)} · {p.gateway?.method === 'card' ? `${p.gateway.brand} final ${p.gateway.last4}` : 'Pix'} · pago {p.paidAt ? formatDateTime(p.paidAt) : '—'}</p>

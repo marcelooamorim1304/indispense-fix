@@ -63,8 +63,8 @@ export const LoginView: React.FC<LoginViewProps> = ({ onGoToRegister, onSuccess 
     }
 
     setIsLoading(true);
-    window.setTimeout(() => {
-      const res = login(identifier, password);
+    window.setTimeout(async () => {
+      const res = await login(identifier, password);
       if (res.success) {
         toast.success('Login realizado', { description: 'Abrindo seu painel…' });
         onSuccess(res.role);
@@ -81,11 +81,11 @@ export const LoginView: React.FC<LoginViewProps> = ({ onGoToRegister, onSuccess 
   const enterAsDemo = (role: UserRole, label: string) => {
     if (busy) return;
     setDemoLoading(role);
-    window.setTimeout(() => {
-      loginAsDemo(role);
+    window.setTimeout(async () => {
+      await loginAsDemo(role);
       toast.success(`Entrando como ${label}`, { description: 'Conta de demonstração' });
       onSuccess(role);
-    }, 450);
+    }, 250);
   };
 
   const inputCls = (invalid: boolean) =>

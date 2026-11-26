@@ -30,6 +30,14 @@ import { SEED_PENDING_PROVIDERS, SEED_VERIFICATIONS } from '../data/verification
 import { SPECIALTIES, specialtyCategory } from '../lib/verification';
 import { payClient } from '../lib/payClient';
 import { toCents, type SettlementStatus } from '../lib/gateway-core';
+import { toast } from 'sonner';
+import { supabaseEnabled } from '../lib/supabase';
+import { STORAGE_KEYS, loadJSON, saveJSON, removeKey, saveLocalCredential, checkLocalCredential, rekeyLocalCredential } from '../data/localRepo';
+import * as remote from '../data/supabaseRepo';
+import { jobsFromRemote, notificationFromRow, messageFromRow, reviewFromRow, userFromPerfil, eventKey, sameInstant, type RemoteSnapshot } from '../data/mappers';
+import { registerAppIds, uuidFrom, appIdFrom, verificationIdOf, disputeIdOf } from '../data/ids';
+import { DEMO_ACCOUNTS, demoPasswordFor } from '../data/demoAccounts';
+import { placeholderDataUrl } from '../data/storageFiles';
 
 const withEvent = (p: EscrowPayment, type: EscrowEventType, note?: string, at = new Date().toISOString()): EscrowPayment => ({
   ...p,
@@ -42,11 +50,12 @@ export interface LoginResponse {
   role?: UserRole;
 }
 
-interface StoredCredential {
-  email: string;
-  password?: string;
-  role: UserRole;
-  userId: string;
+/** De onde vêm os dados agora: Supabase, só o navegador (configuração) ou queda para o navegador (sem conexão) */
+export interface DataStatus {
+  mode: 'supabase' | 'local' | 'offline';
+  /** Supabase ligado mas sem sessão ainda (tela de login) */
+  sessionUserId?: string;
+  lastSync?: string;
 }
 
 interface AppContextType {
@@ -64,8 +73,10 @@ interface AppContextType {
   unreadNotifsCount: number;
   
   // Auth methods
-  login: (identifier: string, password?: string, role?: UserRole) => LoginResponse;
-  loginAsDemo: (role: UserRole) => void;
+  login: (identifier: string, password?: string, role?: UserRole) => Promise<LoginResponse>;
+  loginAsDemo: (role: UserRole) => Promise<void>;
+  /** Supabase / navegador / offline — mostrado discretamente na tela */
+  dataStatus: DataStatus;
   registerContractor: (data: Omit<ContractorUser, 'id' | 'createdAt' | 'role'>, password?: string) => void;
   registerProvider: (data: Omit<ProviderUser, 'id' | 'createdAt' | 'role' | 'rating' | 'reviewCount' | 'completedJobsCount'>, password?: string) => void;
   logout: () => void;
@@ -97,11 +108,13 @@ interface AppContextType {
   startJobExecution: (jobId: string) => void;
   setTechnicianOnTheWay: (jobId: string) => void;
   updateJobStatus: (jobId: string, status: JobStatus) => void;
-  submitJobCompletion: (jobId: string, notes: string, proofFiles?: string[]) => void;
+  /** files: arquivos reais do laudo (vão para o Storage quando o Supabase está ligado) */
+  submitJobCompletion: (jobId: string, notes: string, proofFiles?: string[], files?: File[]) => void;
   approveJobAndReleaseEscrow: (jobId: string, automatic?: boolean) => void;
 
   // Custódia
-  openDispute: (jobId: string, data: { reason: string; description: string; photo?: string }) => void;
+  /** photoFile: a foto em si (vai para o Storage); photo: o nome mostrado na tela */
+  openDispute: (jobId: string, data: { reason: string; description: string; photo?: string; photoFile?: File }) => void;
   resolveDispute: (
     jobId: string,
     outcome: 'liberar' | 'parcial' | 'total',
@@ -198,36 +211,22 @@ export const getDemoStepMs = () => {
 
 const uid = (prefix: string) => `${prefix}-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
 
-const loadJSON = <T,>(key: string, fallback: T): T => {
-  try {
-    const raw = localStorage.getItem(key);
-    return raw ? (JSON.parse(raw) as T) : fallback;
-  } catch {
-    return fallback;
-  }
-};
-
-// v4: dados de demo com datas relativas a hoje (versões antigas são descartadas)
-const STORAGE_KEYS = {
-  CURRENT_USER: 'indispense_user_v4',
-  PROVIDERS: 'indispense_providers_v4',
-  CONTRACTORS: 'indispense_contractors_v4',
-  SERVICES: 'indispense_services_v4',
-  AVAILABILITY: 'indispense_avail_v4',
-  JOBS: 'indispense_jobs_v4',
-  MESSAGES: 'indispense_messages_v4',
-  NOTIFS: 'indispense_notifs_v4',
-  REVIEWS: 'indispense_reviews_v4',
-  CREDENTIALS: 'indispense_credentials_v4',
-  // v5: cadastros de demo com validação cruzada (documento × dados informados)
-  VERIFICATIONS: 'indispense_verifications_v5',
-  PROVIDER_DRAFT: 'indispense_provider_draft_v4',
-};
+// Armazenamento local (chaves, leitura/gravação): src/data/localRepo.ts
 export const PROVIDER_DRAFT_KEY = STORAGE_KEYS.PROVIDER_DRAFT;
+/** itens criados neste navegador que ainda não estão no Supabase (offline ou sem permissão) */
+const PENDING_KEY = 'indispense_sb_pending';
+type PendingSets = { jobs: string[]; notifs: string[]; msgs: string[]; reviews: string[]; verifications: string[] };
+const emptyPending = (): PendingSets => ({ jobs: [], notifs: [], msgs: [], reviews: [], verifications: [] });
 
 export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
-  // Default to Síndico Roberto Matos (or restored from storage) for immediate interactive experience
+  // Sem sessão salva → ninguém logado (o app mostra a tela de login).
+  // Com Supabase: só restaura quem tem sessão do Supabase Auth salva (ou entrou offline).
   const [currentUser, setCurrentUser] = useState<AppUser | null>(() => {
+    if (supabaseEnabled) {
+      let hasSession = false;
+      try { hasSession = !!localStorage.getItem('indispense_sb_auth') || !!localStorage.getItem(STORAGE_KEYS.OFFLINE_LOGIN); } catch { /* ignora */ }
+      if (!hasSession) return null;
+    }
     const saved = localStorage.getItem(STORAGE_KEYS.CURRENT_USER);
     if (saved) {
       try {
@@ -236,7 +235,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         // fallback
       }
     }
-    return DEMO_CONTRACTORS[0];
+    return null;
   });
 
   const [allContractors, setAllContractors] = useState<ContractorUser[]>(() =>
@@ -430,6 +429,318 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     localStorage.setItem(STORAGE_KEYS.PROVIDERS, JSON.stringify(allProviders));
   }, [allProviders]);
 
+  // ===========================================================================
+  // Supabase: sessão, leitura, gravação (write-through) e tempo real.
+  // Tudo aqui é "melhor esforço": se falhar, as telas seguem com os dados do
+  // navegador e um aviso discreto aparece (DataStatusPill).
+  // ===========================================================================
+  const [dataStatus, setDataStatus] = useState<DataStatus>({ mode: supabaseEnabled ? 'supabase' : 'local' });
+  const sessionRef = useRef<remote.Session | null>(null);
+  const pushCtx = useRef<remote.PushContext | null>(null);
+  const jobSigs = useRef(new Map<string, string>());
+  const prevJobs = useRef(new Map<string, ContractJob>());
+  const syncedIds = useRef(new Set<string>()); // notificações/mensagens/avaliações já tratadas
+  const holdDispute = useRef(new Set<string>()); // contestação esperando a foto subir
+  const pending = useRef<PendingSets>(loadJSON<PendingSets>(PENDING_KEY, emptyPending()));
+  const offlineWarned = useRef(false);
+  const savePending = () => saveJSON(PENDING_KEY, pending.current);
+  const addPending = (kind: keyof PendingSets, id: string) => {
+    if (!pending.current[kind].includes(id)) { pending.current[kind].push(id); savePending(); }
+  };
+  const dropPending = (kind: keyof PendingSets, id: string) => {
+    if (pending.current[kind].includes(id)) { pending.current[kind] = pending.current[kind].filter(x => x !== id); savePending(); }
+  };
+
+  /** Supabase respondendo e com sessão do MESMO usuário que está na tela */
+  const remoteReady = () =>
+    supabaseEnabled && !!sessionRef.current && !!pushCtx.current &&
+    !!currentUserRef.current && uuidFrom(currentUserRef.current.id) === sessionRef.current.uid;
+
+  const currentUserRef = useRef<AppUser | null>(currentUser);
+  currentUserRef.current = currentUser;
+
+  const goOffline = (why?: unknown) => {
+    if (why) console.warn('[Supabase] sem conexão — seguindo com os dados do navegador', why);
+    setDataStatus(s => (s.mode === 'local' ? s : { ...s, mode: 'offline' }));
+    if (!offlineWarned.current) {
+      offlineWarned.current = true;
+      toast.warning('Sem conexão com o servidor', { description: 'A demo continua; os dados ficam salvos neste navegador.' });
+    }
+  };
+  const handleResult = (r: remote.WriteResult) => { if (r === 'offline') goOffline(); };
+
+  /** Ids de demo conhecidos, para traduzir uuid → id do app */
+  registerAppIds([
+    DEMO_ADMIN.id, ...DEMO_CONTRACTORS.map(c => c.id), ...DEMO_PROVIDERS.map(p => p.id), ...SEED_PENDING_PROVIDERS.map(p => p.id),
+  ]);
+
+  const knownUsers = () => ({ contractors: allContractorsRef.current, providers: allProvidersRef.current, admin: DEMO_ADMIN });
+  const allContractorsRef = useRef(allContractors);
+  allContractorsRef.current = allContractors;
+  const allProvidersRef = useRef(allProviders);
+  allProvidersRef.current = allProviders;
+  const messagesRef = useRef(messages);
+  messagesRef.current = messages;
+  const notificationsRef = useRef(allNotifications);
+  notificationsRef.current = allNotifications;
+  const reviewsRef = useRef(reviews);
+  reviewsRef.current = reviews;
+  const verificationsRef = useRef(verifications);
+  verificationsRef.current = verifications;
+
+  /** Aplica o que veio do banco nas telas (sem reenviar de volta) */
+  const applySnapshot = async (snap: RemoteSnapshot) => {
+    const session = sessionRef.current;
+    if (!session) return;
+    registerAppIds(jobsRef.current.map(j => j.id));
+
+    // usuários: novos cadastros vindos do banco + status de verificação
+    const perfilById = new Map(snap.perfis.map(p => [p.id, p]));
+    const known = knownUsers();
+    const newProviders: ProviderUser[] = [];
+    const providerPatch = new Map<string, Partial<ProviderUser>>();
+    for (const pr of snap.prestadores) {
+      const appId = appIdFrom(pr.id);
+      const perfil = perfilById.get(pr.id);
+      const local = known.providers.find(p => p.id === appId);
+      if (local) {
+        const status = pr.status_verificacao === 'pendencia_documento' ? 'ajuste' : pr.status_verificacao;
+        if (local.verificationStatus && local.verificationStatus !== status) providerPatch.set(appId, { verificationStatus: status });
+      } else if (perfil) {
+        newProviders.push(userFromPerfil(perfil, { prestador: pr }, known) as ProviderUser);
+      }
+    }
+    if (newProviders.length || providerPatch.size) {
+      setAllProviders(prev => [
+        ...prev.map(p => (providerPatch.has(p.id) ? { ...p, ...providerPatch.get(p.id) } : p)),
+        ...newProviders.filter(n => !prev.some(p => p.id === n.id)),
+      ]);
+    }
+    const newContractors = snap.perfis
+      .filter(p => p.perfil === 'sindico' && !known.contractors.some(c => c.id === appIdFrom(p.id)))
+      .map(p => userFromPerfil(p, { condominio: snap.condominios.find(c => c.sindico_id === p.id) }, known) as ContractorUser);
+    if (newContractors.length) setAllContractors(prev => [...prev, ...newContractors.filter(n => !prev.some(c => c.id === n.id))]);
+
+    // pedidos: o banco manda; ficam também os criados aqui que ainda não subiram
+    const remoteJobs = jobsFromRemote(snap, { ...known, providers: [...known.providers, ...newProviders], contractors: [...known.contractors, ...newContractors] }, jobsRef.current);
+    const remoteIds = new Set(remoteJobs.map(j => j.id));
+    const keepLocal = jobsRef.current.filter(j => !remoteIds.has(j.id) && pending.current.jobs.includes(j.id));
+    const merged = [...remoteJobs, ...keepLocal].sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
+    for (const j of merged) { jobSigs.current.set(j.id, JSON.stringify(j)); prevJobs.current.set(j.id, j); }
+    pushCtx.current = {
+      session,
+      remoteJobs: remoteIds,
+      remoteEvents: new Set(snap.eventos.map(e => eventKey(e.pagamento_id, e.tipo, e.criado_em))),
+      remoteDisputes: new Set(remoteJobs.filter(j => snap.contestacoes.some(c => c.pedido_id === uuidFrom(j.id))).map(j => j.id)),
+      remoteLaudos: new Set(remoteJobs.filter(j => snap.laudos.some(l => l.pedido_id === uuidFrom(j.id))).map(j => j.id)),
+    };
+    jobsRef.current = merged;
+    setJobs(merged);
+
+    // notificações (as do banco + as que só existem aqui)
+    const remoteNotifs = snap.notificacoes.map(notificationFromRow);
+    const localNotifs = notificationsRef.current.filter(n => !n.id.startsWith('sb-') && pending.current.notifs.includes(n.id)
+      && !remoteNotifs.some(r => r.userId === n.userId && r.title === n.title && sameInstant(r.createdAt, n.createdAt)));
+    const notifs = [...remoteNotifs, ...localNotifs].sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
+    notifs.forEach(n => syncedIds.current.add(n.id));
+    setNotifications(notifs);
+
+    // mensagens
+    const jobIdOf = (pedidoUuid: string) => merged.find(j => uuidFrom(j.id) === pedidoUuid)?.id ?? appIdFrom(pedidoUuid);
+    const msgs: Record<string, ChatMessage[]> = {};
+    for (const m of snap.mensagens.map(m => messageFromRow(m, perfilById, jobIdOf))) (msgs[m.jobId] ??= []).push(m);
+    for (const list of Object.values(messagesRef.current)) {
+      for (const m of list) {
+        if (m.id.startsWith('sb-') || !pending.current.msgs.includes(m.id)) continue;
+        const dup = (msgs[m.jobId] ?? []).some(r => r.text === m.text && sameInstant(r.timestamp, m.timestamp));
+        if (!dup) (msgs[m.jobId] ??= []).push(m);
+      }
+    }
+    for (const k of Object.keys(msgs)) msgs[k].sort((a, b) => new Date(a.timestamp).getTime() - new Date(b.timestamp).getTime());
+    Object.values(msgs).flat().forEach(m => syncedIds.current.add(m.id));
+    setMessages(msgs);
+
+    // avaliações (do síndico sobre o técnico) + as locais
+    const remoteReviews = snap.avaliacoes.map(a => reviewFromRow(a, merged)).filter((r): r is Review => !!r);
+    const localReviews = reviewsRef.current.filter(r => !r.id.startsWith('sb-') && (pending.current.reviews.includes(r.id) || r.authorRole === 'provider')
+      && !remoteReviews.some(x => x.jobId === r.jobId && x.authorRole === r.authorRole));
+    const allReviews = [...remoteReviews, ...localReviews];
+    allReviews.forEach(r => syncedIds.current.add(r.id));
+    setReviews(allReviews);
+
+    // fila de verificação (admin vê todas; prestador, a dele)
+    if (session.perfil.perfil !== 'sindico') {
+      try {
+        const vers = await remote.verificationsFromSnapshot(snap);
+        const localOnly = verificationsRef.current.filter(v => !vers.some(x => x.id === v.id || x.providerId === v.providerId) && pending.current.verifications.includes(v.id));
+        setVerifications([...vers, ...localOnly].sort((a, b) => new Date(b.submittedAt).getTime() - new Date(a.submittedAt).getTime()));
+      } catch (e) {
+        console.info('[Supabase] fila de verificação: mantendo a do navegador', e);
+      }
+    }
+    setDataStatus({ mode: 'supabase', sessionUserId: session.uid, lastSync: new Date().toISOString() });
+  };
+
+  const refreshing = useRef(false);
+  const refreshAgain = useRef(false);
+  /** Relê tudo do banco (ao entrar, em mudanças do tempo real e periodicamente) */
+  const refreshFromRemote = async () => {
+    const session = sessionRef.current;
+    if (!supabaseEnabled || !session) return;
+    if (refreshing.current) { refreshAgain.current = true; return; }
+    refreshing.current = true;
+    try {
+      const snap = await remote.loadSnapshot(session.perfil.perfil);
+      if (sessionRef.current?.uid !== session.uid) return; // trocou de usuário no meio
+      await applySnapshot(snap);
+      offlineWarned.current = false;
+    } catch (e) {
+      goOffline(e);
+    } finally {
+      refreshing.current = false;
+      if (refreshAgain.current) { refreshAgain.current = false; void refreshFromRemote(); }
+    }
+  };
+
+  /** Usuário das telas a partir da sessão do Supabase (contas de demo mantêm foto, portfólio etc.) */
+  const userFromSession = (s: remote.Session): AppUser => {
+    const appId = appIdFrom(s.uid);
+    if (s.perfil.perfil === 'admin') return { ...DEMO_ADMIN, id: appId, name: s.perfil.nome, email: s.perfil.email };
+    const local = s.perfil.perfil === 'sindico'
+      ? allContractorsRef.current.find(c => c.id === appId)
+      : allProvidersRef.current.find(p => p.id === appId);
+    return local ?? userFromPerfil(s.perfil, {}, knownUsers());
+  };
+
+  const startSession = (s: remote.Session, user?: AppUser) => {
+    sessionRef.current = s;
+    pushCtx.current = { session: s, remoteJobs: new Set(), remoteEvents: new Set(), remoteDisputes: new Set(), remoteLaudos: new Set() };
+    removeKey(STORAGE_KEYS.OFFLINE_LOGIN);
+    const u = user ?? userFromSession(s);
+    currentUserRef.current = u;
+    setCurrentUser(u);
+    setDataStatus({ mode: 'supabase', sessionUserId: s.uid });
+    void refreshFromRemote();
+    return u;
+  };
+
+  // Ao abrir: confere a sessão salva do Supabase
+  useEffect(() => {
+    if (!supabaseEnabled) return;
+    let alive = true;
+    void (async () => {
+      const s = await remote.currentSession();
+      if (!alive) return;
+      if (s === 'offline') {
+        if (currentUserRef.current) goOffline();
+        return;
+      }
+      if (s) {
+        startSession(s, currentUserRef.current && uuidFrom(currentUserRef.current.id) === s.uid ? currentUserRef.current : undefined);
+      } else if (currentUserRef.current && !localStorage.getItem(STORAGE_KEYS.OFFLINE_LOGIN)) {
+        // sessão expirou/não existe: volta para o login
+        setCurrentUser(null);
+      }
+    })();
+    return () => { alive = false; };
+  }, []);
+
+  // Tempo real + conferência periódica (rede de segurança se o Realtime estiver desligado)
+  useEffect(() => {
+    if (!supabaseEnabled || !dataStatus.sessionUserId) return;
+    let t: number | undefined;
+    const debounced = () => { window.clearTimeout(t); t = window.setTimeout(() => void refreshFromRemote(), 400); };
+    const unsubscribe = remote.subscribeChanges(debounced);
+    const poll = window.setInterval(() => { if (document.visibilityState === 'visible') void refreshFromRemote(); }, 15000);
+    const online = () => { offlineWarned.current = false; void refreshFromRemote(); flushPendingRef.current(); };
+    window.addEventListener('online', online);
+    return () => { unsubscribe(); window.clearInterval(poll); window.clearTimeout(t); window.removeEventListener('online', online); };
+  }, [dataStatus.sessionUserId]);
+
+  // Gravação dos pedidos (tudo que mudou desde o último envio/leitura)
+  useEffect(() => {
+    if (!remoteReady()) return;
+    const ctx = pushCtx.current!;
+    for (const job of jobs) {
+      const sig = JSON.stringify(job);
+      if (jobSigs.current.get(job.id) === sig) continue;
+      const prev = prevJobs.current.get(job.id);
+      jobSigs.current.set(job.id, sig);
+      prevJobs.current.set(job.id, job);
+      const isNew = !ctx.remoteJobs.has(job.id);
+      void remote.pushJob(job, prev, ctx, { holdDispute: holdDispute.current.has(job.id) }).then(r => {
+        handleResult(r);
+        if (isNew && ctx.remoteJobs.has(job.id)) dropPending('jobs', job.id);
+        else if (isNew) addPending('jobs', job.id);
+      });
+    }
+  }, [jobs]);
+
+  // Notificações novas criadas neste navegador
+  useEffect(() => {
+    if (!remoteReady()) return;
+    for (const n of allNotifications) {
+      if (n.id.startsWith('sb-') || syncedIds.current.has(n.id)) continue;
+      syncedIds.current.add(n.id);
+      void remote.pushNotification(n).then(({ result, dbId }) => {
+        handleResult(result);
+        if (result === 'ok' && dbId) {
+          const newId = `sb-notif-${dbId}`;
+          syncedIds.current.add(newId);
+          setNotifications(prev => prev.map(x => (x.id === n.id ? { ...x, id: newId } : x)));
+        } else addPending('notifs', n.id);
+      });
+    }
+  }, [allNotifications]);
+
+  // Mensagens novas criadas neste navegador
+  useEffect(() => {
+    if (!remoteReady()) return;
+    for (const list of Object.values(messages)) {
+      for (const m of list) {
+        if (m.id.startsWith('sb-') || syncedIds.current.has(m.id)) continue;
+        syncedIds.current.add(m.id);
+        void remote.pushMessage(m, pushCtx.current!).then(({ result, dbId }) => {
+          handleResult(result);
+          if (result === 'ok' && dbId) {
+            const newId = `sb-msg-${dbId}`;
+            syncedIds.current.add(newId);
+            setMessages(prev => ({ ...prev, [m.jobId]: (prev[m.jobId] ?? []).map(x => (x.id === m.id ? { ...x, id: newId } : x)) }));
+          } else addPending('msgs', m.id);
+        });
+      }
+    }
+  }, [messages]);
+
+  // Avaliações novas
+  useEffect(() => {
+    if (!remoteReady()) return;
+    for (const r of reviews) {
+      if (r.id.startsWith('sb-') || syncedIds.current.has(r.id)) continue;
+      syncedIds.current.add(r.id);
+      void remote.pushReview(r).then(res => { handleResult(res); if (res !== 'ok') addPending('reviews', r.id); });
+    }
+  }, [reviews]);
+
+  /** Quando a conexão volta: reenvia o que ficou pendente por falta de rede */
+  const flushPendingRef = useRef(() => {});
+  flushPendingRef.current = () => {
+    if (!remoteReady()) return;
+    for (const id of pending.current.jobs) jobSigs.current.delete(id);
+    pending.current.notifs.forEach(id => syncedIds.current.delete(id));
+    pending.current.msgs.forEach(id => syncedIds.current.delete(id));
+    setJobs(prev => [...prev]);
+    setNotifications(prev => [...prev]);
+    setMessages(prev => ({ ...prev }));
+  };
+
+  /** Auditoria: toda decisão do admin */
+  const auditAdmin = (acao: string, entidade: string, entidadeId: string | null, detalhes: Record<string, unknown>) => {
+    const s = sessionRef.current;
+    if (!s || s.perfil.perfil !== 'admin' || !remoteReady()) return;
+    void remote.audit(s, acao, entidade, entidadeId, detalhes).then(handleResult);
+  };
+
   const currentRole: UserRole = currentUser?.role || 'contractor';
 
   // Cada usuário vê somente as próprias notificações
@@ -438,8 +749,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     : [];
   const unreadNotifsCount = notifications.filter(n => !n.read).length;
 
-  // Auth Functions with 3 Pre-Configured Profiles + Dynamic Accounts
-  const login = (identifier: string, password?: string, role?: UserRole): LoginResponse => {
+  // Login SÓ no navegador (VITE_USE_SUPABASE=false, ou servidor fora do ar):
+  // 3 perfis de demonstração + contas criadas neste navegador (senha com hash)
+  const localLogin = (identifier: string, password?: string, role?: UserRole): LoginResponse => {
     const trimmedUser = identifier.trim();
     const cleanPwd = password ? password.trim() : '';
 
@@ -510,29 +822,20 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     // =========================================================================
     // 4. Verificação de Usuários Cadastrados Dinamicamente (Registro)
     // =========================================================================
-    try {
-      const raw = localStorage.getItem(STORAGE_KEYS.CREDENTIALS);
-      const list: StoredCredential[] = raw ? JSON.parse(raw) : [];
-      const match = list.find(item => item.email.toLowerCase() === trimmedUser.toLowerCase());
-      if (match) {
-        if (match.password && match.password !== cleanPwd) {
-          return {
-            success: false,
-            message: 'Senha incorreta. Verifique suas credenciais.',
-          };
-        }
-        if (match.role === 'contractor') {
-          const c = allContractors.find(u => u.id === match.userId || u.email.toLowerCase() === match.email.toLowerCase()) || allContractors[0];
-          setCurrentUser(c);
-          return { success: true, role: 'contractor' };
-        } else {
-          const p = allProviders.find(u => u.id === match.userId || u.email.toLowerCase() === match.email.toLowerCase()) || allProviders[0];
-          setCurrentUser(p);
-          return { success: true, role: 'provider' };
-        }
+    const match = checkLocalCredential(trimmedUser, cleanPwd);
+    if (match === 'senha') {
+      return { success: false, message: 'Senha incorreta. Verifique suas credenciais.' };
+    }
+    if (match) {
+      const lowered = trimmedUser.toLowerCase();
+      if (match.role === 'contractor') {
+        const c = allContractors.find(u => u.id === match.userId || u.email.toLowerCase() === lowered) || allContractors[0];
+        setCurrentUser(c);
+        return { success: true, role: 'contractor' };
       }
-    } catch {
-      // Fallback
+      const p = allProviders.find(u => u.id === match.userId || u.email.toLowerCase() === lowered) || allProviders[0];
+      setCurrentUser(p);
+      return { success: true, role: 'provider' };
     }
 
     // Contas de demonstração (dados de exemplo) entram com a senha padrão de teste "123456".
@@ -555,28 +858,84 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     };
   };
 
-  const loginAsDemo = (role: UserRole) => {
-    if (role === 'admin') {
-      setCurrentUser(DEMO_ADMIN);
-    } else if (role === 'contractor') {
-      setCurrentUser(allContractors[0]);
-    } else {
-      setCurrentUser(allProviders[0]);
+  const localDemoUser = (role: UserRole): AppUser =>
+    role === 'admin' ? DEMO_ADMIN : role === 'contractor' ? allContractors[0] : allProviders[0];
+
+  /** Entrou sem servidor: fica logado neste navegador até sair */
+  const enterOffline = (user: AppUser) => {
+    saveJSON(STORAGE_KEYS.OFFLINE_LOGIN, { userId: user.id, at: new Date().toISOString() });
+    sessionRef.current = null;
+    setCurrentUser(user);
+    goOffline();
+  };
+
+  /** Apelidos antigos da demo → e-mail da conta no Supabase */
+  const LOGIN_ALIASES: Record<string, UserRole> = {
+    amorimz13: 'admin', 'marcelo.amorim': 'admin',
+    'amorim@13': 'provider', 'rafael.nogueira': 'provider',
+    'carlos.mendes': 'contractor', sindico: 'contractor', condominio: 'contractor',
+  };
+
+  /** Login: Supabase Auth (e-mail/senha). Sem servidor → cai no login do navegador. */
+  const login = async (identifier: string, password?: string, role?: UserRole): Promise<LoginResponse> => {
+    if (!supabaseEnabled) return localLogin(identifier, password, role);
+    const id = identifier.trim().toLowerCase();
+    const aliasRole = LOGIN_ALIASES[id];
+    const email = aliasRole ? DEMO_ACCOUNTS[aliasRole].email : id;
+    const res = await remote.signIn(email, (password ?? '').trim());
+    if (res.status === 'ok') {
+      const u = startSession(res.session);
+      return { success: true, role: u.role };
     }
+    if (res.status === 'offline') {
+      const local = localLogin(identifier, password, role);
+      if (local.success) { goOffline(); saveJSON(STORAGE_KEYS.OFFLINE_LOGIN, { at: new Date().toISOString() }); }
+      return local;
+    }
+    // conta criada só neste navegador (ex.: cadastro feito sem conexão)
+    const localAccount = checkLocalCredential(email, (password ?? '').trim());
+    if (localAccount && localAccount !== 'senha') {
+      const local = localLogin(identifier, password, role);
+      if (local.success) saveJSON(STORAGE_KEYS.OFFLINE_LOGIN, { at: new Date().toISOString() });
+      return local;
+    }
+    return { success: false, message: res.message };
+  };
+
+  /** Botões "Entrar como…": contas de demo do Supabase (sem servidor → perfil local) */
+  const loginAsDemo = async (role: UserRole) => {
+    if (!supabaseEnabled) { setCurrentUser(localDemoUser(role)); return; }
+    const acc = DEMO_ACCOUNTS[role];
+    const res = await remote.signIn(acc.email, acc.password);
+    if (res.status === 'ok') { startSession(res.session, localDemoUser(role)); return; }
+    if (res.status === 'credenciais') {
+      console.warn('[Supabase] conta de demo não encontrada — rode "npm run seed". Entrando com o perfil local.');
+    }
+    enterOffline(localDemoUser(role));
   };
 
   /**
    * Demo: troca entre síndico e técnico DO MESMO pedido (o informado, ou o pedido em foco).
-   * Sem pedido, usa as contas padrão da demonstração.
+   * Sem pedido, usa as contas padrão da demonstração. Com Supabase, entra de verdade
+   * como a outra parte (contas do seed), para as ações dela irem ao banco.
    */
   const switchDemoView = (role: 'contractor' | 'provider', jobId?: string) => {
     const job = jobsRef.current.find(j => j.id === (jobId ?? trackedJobIdRef.current));
     if (jobId) setTrackedJobId(jobId);
-    if (role === 'provider') {
-      setCurrentUser(allProviders.find(p => p.id === job?.providerId) ?? allProviders[0]);
-    } else {
-      setCurrentUser(allContractors.find(c => c.id === job?.contractorId) ?? allContractors[0]);
-    }
+    const target: AppUser = role === 'provider'
+      ? allProviders.find(p => p.id === job?.providerId) ?? allProviders[0]
+      : allContractors.find(c => c.id === job?.contractorId) ?? allContractors[0];
+    setCurrentUser(target);
+    if (!supabaseEnabled || dataStatus.mode === 'offline') return;
+    void remote.signIn(target.email, demoPasswordFor(target.id)).then(res => {
+      if (res.status === 'ok' && currentUserRef.current?.id === target.id) startSession(res.session, target);
+      else if (res.status === 'offline') goOffline();
+      else if (res.status === 'credenciais') {
+        // conta sem senha de demo (ex.: cadastro novo): a visão fica só neste navegador
+        sessionRef.current = null;
+        console.info(`[Supabase] "${target.name}" não tem conta de demo; visão local.`);
+      }
+    });
   };
 
   const registerContractor = (data: Omit<ContractorUser, 'id' | 'createdAt' | 'role'>, pwd?: string) => {
@@ -588,22 +947,61 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     };
     setAllContractors(prev => [newUser, ...prev]);
     setCurrentUser(newUser);
+    if (pwd) saveLocalCredential(data.email, pwd, 'contractor', newUser.id);
+    if (supabaseEnabled && pwd) void syncNewAccount(newUser, pwd);
+  };
 
-    if (pwd) {
-      try {
-        const raw = localStorage.getItem(STORAGE_KEYS.CREDENTIALS);
-        const list: StoredCredential[] = raw ? JSON.parse(raw) : [];
-        list.push({
-          email: data.email,
-          password: pwd,
-          role: 'contractor',
-          userId: newUser.id,
-        });
-        localStorage.setItem(STORAGE_KEYS.CREDENTIALS, JSON.stringify(list));
-      } catch (e) {
-        console.error(e);
-      }
+  /** Troca o id local de uma conta nova pelo uuid do Supabase Auth em todo o estado */
+  const rekeyUser = (oldId: string, newId: string) => {
+    if (oldId === newId) return;
+    registerAppIds([]);
+    setAllContractors(prev => prev.map(c => (c.id === oldId ? { ...c, id: newId } : c)));
+    setAllProviders(prev => prev.map(p => (p.id === oldId ? { ...p, id: newId } : p)));
+    setVerifications(prev => prev.map(v => (v.providerId === oldId ? { ...v, providerId: newId } : v)));
+    setNotifications(prev => prev.map(n => (n.userId === oldId ? { ...n, userId: newId } : n)));
+    setCurrentUser(cu => (cu && cu.id === oldId ? { ...cu, id: newId } as AppUser : cu));
+    if (currentUserRef.current?.id === oldId) currentUserRef.current = { ...currentUserRef.current, id: newId } as AppUser;
+    rekeyLocalCredential(oldId, newId);
+  };
+
+  /**
+   * Conta nova → Supabase Auth em segundo plano. Com sessão (confirmação de e-mail
+   * desligada no Supabase), grava perfil/condomínio ou perfil/prestador/verificação +
+   * arquivos. Sem sessão ou sem conexão, a conta segue funcionando neste navegador.
+   */
+  const syncNewAccount = async (user: ContractorUser | ProviderUser, pwd: string, verification?: ProviderVerification) => {
+    const res = await remote.signUp(user.email, pwd, { nome: user.name, perfil: user.role === 'provider' ? 'prestador' : 'sindico' });
+    if (res.status === 'offline') { goOffline(); return; }
+    if (res.status === 'erro') {
+      toast.info('Conta salva neste navegador', { description: `${res.message} Ela funciona normalmente aqui.` });
+      return;
     }
+    if (!res.session) {
+      toast.info('Conta criada', { description: 'O servidor pediu confirmação de e-mail; até lá ela funciona neste navegador.' });
+      return;
+    }
+    const s = await remote.currentSession();
+    if (!s || s === 'offline') {
+      // perfil ainda não existe: cria e entra
+      const r = user.role === 'provider' && verification
+        ? await remote.pushProviderApplication(res.uid, user as ProviderUser, verification)
+        : await remote.createContractorRecords(res.uid, user as ContractorUser);
+      handleResult(r);
+      rekeyUser(user.id, res.uid);
+      if (verification) dropPending('verifications', verification.id);
+      const again = await remote.currentSession();
+      if (again && again !== 'offline') startSession(again, { ...user, id: res.uid } as AppUser);
+      // avisa o admin (a notificação local já existe; esta vai para o banco)
+      if (user.role === 'provider') {
+        void remote.pushNotification({
+          id: uid('notif'), userId: DEMO_ADMIN.id, title: 'Novo cadastro para verificação',
+          message: `${user.name} enviou o cadastro de prestador.`, type: 'info', read: false, createdAt: new Date().toISOString(),
+        });
+      }
+      return;
+    }
+    rekeyUser(user.id, res.uid);
+    startSession(s, { ...user, id: res.uid } as AppUser);
   };
 
   const registerProvider = (data: Omit<ProviderUser, 'id' | 'createdAt' | 'role' | 'rating' | 'reviewCount' | 'completedJobsCount'>, pwd?: string) => {
@@ -618,22 +1016,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     };
     setAllProviders(prev => [newProvider, ...prev]);
     setCurrentUser(newProvider);
-
-    if (pwd) {
-      try {
-        const raw = localStorage.getItem(STORAGE_KEYS.CREDENTIALS);
-        const list: StoredCredential[] = raw ? JSON.parse(raw) : [];
-        list.push({
-          email: data.email,
-          password: pwd,
-          role: 'provider',
-          userId: newProvider.id,
-        });
-        localStorage.setItem(STORAGE_KEYS.CREDENTIALS, JSON.stringify(list));
-      } catch (e) {
-        console.error(e);
-      }
-    }
+    if (pwd) saveLocalCredential(data.email, pwd, 'provider', newProvider.id);
   };
 
   // ---------------------------------------------------------------------------
@@ -694,17 +1077,14 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     // no FIM da lista (allProviders[0] é o técnico padrão da demo)
     setAllProviders(prev => [...prev, provider]);
     setVerifications(prev => [verification, ...prev]);
-    try {
-      const raw = localStorage.getItem(STORAGE_KEYS.CREDENTIALS);
-      const list: StoredCredential[] = raw ? JSON.parse(raw) : [];
-      localStorage.setItem(STORAGE_KEYS.CREDENTIALS, JSON.stringify([
-        ...list.filter(c => c.email.toLowerCase() !== provider.email),
-        { email: provider.email, password, role: 'provider', userId: providerId },
-      ]));
-    } catch { /* ignora */ }
+    saveLocalCredential(provider.email, password, 'provider', providerId);
     notify(ADMIN_ID, 'Novo cadastro para verificação', `${provider.name} enviou o cadastro de prestador.`, 'info');
     notify(providerId, 'Cadastro enviado', 'Recebemos seus documentos. A análise leva até 2 dias úteis.', 'success');
     setCurrentUser(provider);
+    if (supabaseEnabled) {
+      addPending('verifications', verificationId);
+      void syncNewAccount(provider, password, verification);
+    }
   };
 
   /** Prestador reenvia após "Solicitar ajuste" */
@@ -719,6 +1099,22 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     setAllProviders(prev => prev.map(p => p.id === v.providerId ? { ...p, ...providerFieldsFrom(a), verificationStatus: 'pendente' } : p));
     setCurrentUser(cu => (cu && cu.id === v.providerId ? { ...(cu as ProviderUser), ...providerFieldsFrom(a), verificationStatus: 'pendente' } : cu));
     notify(ADMIN_ID, 'Documentos reenviados', `${a.personal.fullName} reenviou os documentos pedidos.`, 'info');
+    const s = sessionRef.current;
+    const me = allProviders.find(p => p.id === v.providerId);
+    if (remoteReady() && s && me && s.uid === uuidFrom(v.providerId)) {
+      const next: ProviderVerification = {
+        ...v, application: a, status: 'pendente', updatedAt: now,
+        audit: [...v.audit, { at: now, by: a.personal.fullName, action: 'reenviado', note: v.decision?.items?.join(', ') }],
+      };
+      void remote.pushProviderApplication(s.uid, { ...me, ...providerFieldsFrom(a), verificationStatus: 'pendente' }, next).then(handleResult);
+    }
+  };
+
+  /** Admin: grava a análise do cadastro no banco (+ auditoria quando é decisão) */
+  const pushReview = (next: ProviderVerification, acao?: string, detalhes: Record<string, unknown> = {}) => {
+    if (!remoteReady() || currentUserRef.current?.role !== 'admin') return;
+    void remote.pushVerificationReview(next, currentUserRef.current.id).then(handleResult);
+    if (acao) auditAdmin(acao, 'verificacoes', verificationIdOf(next.id), { prestador: next.application.personal.fullName, ...detalhes });
   };
 
   const setProviderStatus = (providerId: string, status: VerificationStatus, extra: Partial<ProviderUser> = {}) => {
@@ -731,15 +1127,23 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     const v = verifications.find(x => x.id === id);
     if (!v || v.status !== 'pendente') return;
     const now = new Date().toISOString();
-    setVerifications(prev => prev.map(x => x.id !== id ? x : {
-      ...x, status: 'em_analise', updatedAt: now, audit: [...x.audit, { at: now, by: analystName(), action: 'analise_iniciada' }],
-    }));
+    const next: ProviderVerification = { ...v, status: 'em_analise', updatedAt: now, audit: [...v.audit, { at: now, by: analystName(), action: 'analise_iniciada' }] };
+    setVerifications(prev => prev.map(x => (x.id !== id ? x : next)));
     setProviderStatus(v.providerId, 'em_analise');
     notify(v.providerId, 'Cadastro em análise', 'Um analista começou a revisar seus documentos.', 'info');
+    pushReview(next, 'iniciar_analise_cadastro');
   };
 
-  const updateVerificationChecklist = (id: string, checklist: ProviderVerification['checklist']) =>
+  const checklistTimer = useRef<number | undefined>(undefined);
+  const updateVerificationChecklist = (id: string, checklist: ProviderVerification['checklist']) => {
     setVerifications(prev => prev.map(x => (x.id === id ? { ...x, checklist } : x)));
+    // várias marcações seguidas viram uma gravação só
+    window.clearTimeout(checklistTimer.current);
+    checklistTimer.current = window.setTimeout(() => {
+      const v = verificationsRef.current.find(x => x.id === id);
+      if (v) pushReview({ ...v, checklist });
+    }, 600);
+  };
 
   /** Primeiro chamado do prestador recém-aprovado (marketplace simulado) */
   const FIRST_JOBS: Record<string, { title: string; description: string; price: number }> = {
@@ -765,10 +1169,14 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       decision === 'reprovado' ? payload.reason
       : decision === 'ajuste' ? `${(payload.items ?? []).join(', ')} — ${payload.message ?? ''}`
       : payload.message ? `Aprovado com checklist incompleto. Justificativa: ${payload.message}` : 'Checklist completo';
-    setVerifications(prev => prev.map(x => x.id !== id ? x : {
-      ...x, status: decision, updatedAt: now, decision: payload,
-      audit: [...x.audit, { at: now, by: analystName(), action, note }],
-    }));
+    const decided: ProviderVerification = {
+      ...v, status: decision, updatedAt: now, decision: payload,
+      audit: [...v.audit, { at: now, by: analystName(), action, note }],
+    };
+    setVerifications(prev => prev.map(x => (x.id !== id ? x : decided)));
+    pushReview(decided, decision === 'aprovado' ? 'aprovar_cadastro' : decision === 'reprovado' ? 'reprovar_cadastro' : 'solicitar_ajuste_cadastro', {
+      decisao: decision, justificativa: note, checklist: v.checklist,
+    });
 
     if (decision === 'aprovado') {
       const a = v.application;
@@ -844,24 +1252,30 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         .filter(k => /^indispense_.*_v[0-3]$/.test(k) || k === 'indispense_verifications_v4')
         .forEach(k => localStorage.removeItem(k));
     } catch { /* ignora */ }
+    // senha em texto da versão antiga, pendências de sincronização e sessão do Supabase
+    ['indispense_credentials_v4', PENDING_KEY, 'indispense_sb_auth'].forEach(removeKey);
     // os dados iniciais são recriados no reload, com datas relativas a hoje
     // zera também as transações do gateway (keepalive: a requisição sobrevive ao reload)
     void payClient.resetLedger();
-    window.location.reload();
+    // desloga do Supabase antes de recarregar (no banco, os dados de demo voltam com "npm run seed")
+    const done = () => window.location.reload();
+    if (supabaseEnabled) void Promise.race([remote.signOut(), new Promise(r => setTimeout(r, 1500))]).then(done);
+    else done();
   };
 
   const logout = () => {
+    sessionRef.current = null;
+    pushCtx.current = null;
+    removeKey(STORAGE_KEYS.OFFLINE_LOGIN);
     setCurrentUser(null);
+    setDataStatus({ mode: supabaseEnabled ? 'supabase' : 'local' });
+    if (supabaseEnabled) void remote.signOut();
   };
 
   const switchRole = () => {
-    if (currentRole === 'admin') {
-      setCurrentUser(allContractors[0]);
-    } else if (currentRole === 'contractor') {
-      setCurrentUser(allProviders[0]);
-    } else {
-      setCurrentUser(DEMO_ADMIN);
-    }
+    const next: UserRole = currentRole === 'admin' ? 'contractor' : currentRole === 'contractor' ? 'provider' : 'admin';
+    if (supabaseEnabled && dataStatus.mode !== 'offline') { void loginAsDemo(next); return; }
+    setCurrentUser(localDemoUser(next));
   };
 
   // Job & Escrow operations
@@ -1015,10 +1429,23 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   // ---------------------------------------------------------------------------
   // Contestação e mediação (simuladas)
   // ---------------------------------------------------------------------------
-  const openDispute = (jobId: string, data: { reason: string; description: string; photo?: string }) => {
+  const openDispute = (jobId: string, input: { reason: string; description: string; photo?: string; photoFile?: File }) => {
     const job = findJob(jobId);
     if (!job || job.escrowPayment.status !== 'retido_escrow') return;
+    const { photoFile, ...data } = input;
     const now = new Date().toISOString();
+    // a foto vai para o Storage; a contestação só é gravada no banco depois, já com o caminho dela
+    const s = sessionRef.current;
+    if (photoFile && remoteReady() && s) {
+      holdDispute.current.add(jobId);
+      void remote.uploadJobFiles(s.uid, jobId, [{ name: `contestacao-${photoFile.name}`, source: photoFile }])
+        .then(([path]) => {
+          holdDispute.current.delete(jobId);
+          setJobs(prev => prev.map(j => (j.id === jobId && j.dispute ? { ...j, dispute: { ...j.dispute, photo: path ?? j.dispute.photo } } : j)));
+          if (!path) { jobSigs.current.delete(jobId); setJobs(prev => [...prev]); }
+        })
+        .catch(e => { holdDispute.current.delete(jobId); jobSigs.current.delete(jobId); setJobs(prev => [...prev]); goOffline(e); });
+    }
     setJobs(prev => prev.map(j => j.id !== jobId ? j : {
       ...j,
       autoAdvance: false,
@@ -1095,6 +1522,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       escrowPayment: next,
     }));
     jobsRef.current = jobsRef.current.map(j => j.id === jobId ? { ...j, escrowPayment: next } : j);
+    auditAdmin('mediar_contestacao', 'contestacoes', disputeIdOf(jobId), {
+      pedido: jobId, decisao: outcome, valor_total: p.amount, valor_reembolso: refundAmount, justificativa: justification,
+    });
     const why = justification ? ` Justificativa: ${justification}` : '';
     postSystemMessage(jobId, `${msg}${why}`);
     setNotifications(prev => [
@@ -1287,9 +1717,20 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }
   };
 
-  const submitJobCompletion = (jobId: string, notes: string, proofFiles?: string[]) => {
+  const submitJobCompletion = (jobId: string, notes: string, proofFiles?: string[], files?: File[]) => {
     const now = new Date();
     const deadline = new Date(now.getTime() + APPROVAL_WINDOW_MS).toISOString();
+    // laudo e fotos → Storage (bucket "laudos"); no banco fica só o caminho
+    const s = sessionRef.current;
+    if (remoteReady() && s) {
+      const names = proofFiles?.length ? proofFiles : ['Laudo_do_servico.pdf', 'Foto_do_servico.jpg'];
+      const sources = names.map(name => ({ name, source: files?.find(f => f.name === name) ?? placeholderDataUrl(name) }));
+      void remote.uploadJobFiles(s.uid, jobId, sources)
+        .then(paths => {
+          if (paths.length) setJobs(prev => prev.map(j => (j.id === jobId ? { ...j, completionProofPhotos: paths } : j)));
+        })
+        .catch(goOffline);
+    }
     setJobs(prev => prev.map(job => {
       if (job.id === jobId) {
         return {
@@ -1352,6 +1793,12 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       return j;
     }));
     jobsRef.current = jobsRef.current.map(j => (j.id === jobId ? { ...j, status: 'concluido' } : j));
+    // liberação feita pelo admin (aba Pagamentos) entra na auditoria
+    if (!automatic && currentUserRef.current?.role === 'admin') {
+      auditAdmin('liberar_pagamento', 'pagamentos', remote.paymentUuid(jobId), {
+        pedido: jobId, valor_total: job.escrowPayment.amount, valor_prestador: job.escrowPayment.providerNet,
+      });
+    }
 
     {
       postSystemMessage(
@@ -1529,13 +1976,22 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }
   };
 
+  /** notificação lida também no banco (as que vieram de lá têm id "sb-notif-<n>") */
+  const markReadRemote = (ids: string[]) => {
+    if (!remoteReady()) return;
+    const dbIds = ids.map(id => Number(id.match(/^sb-notif-(\d+)$/)?.[1])).filter(n => n > 0);
+    if (dbIds.length) void remote.markNotificationsRead(dbIds).then(handleResult);
+  };
+
   const markNotificationAsRead = (id: string) => {
     setNotifications(prev => prev.map(n => n.id === id ? { ...n, read: true } : n));
+    markReadRemote([id]);
   };
 
   const clearAllNotifications = () => {
     // Marca como lidas só as notificações do usuário atual
     setNotifications(prev => prev.map(n => (currentUser && n.userId === currentUser.id ? { ...n, read: true } : n)));
+    markReadRemote(allNotifications.filter(n => currentUser && n.userId === currentUser.id && !n.read).map(n => n.id));
   };
 
   // ---------------------------------------------------------------------------
@@ -1597,6 +2053,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         unreadNotifsCount,
         login,
         loginAsDemo,
+        dataStatus,
         registerContractor,
         registerProvider,
         logout,

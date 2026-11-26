@@ -127,6 +127,36 @@ export const INITIAL_CONTRACTS: ContractJob[] = [
     providerReviewed: false,
   },
 
+  // 2b) Síndico Carlos — técnico de hidráulica CONCLUIU ontem; falta a aprovação do síndico
+  //     (prazo de 3 dias correndo, R$ 480 em custódia).
+  {
+    id: 'job-196',
+    title: 'Revisão preventiva das bombas de recalque',
+    category: 'Hidráulica, Barriletes & Bombas de Recalque',
+    ...CARLOS,
+    providerId: 'user-provider-2',
+    providerName: 'Demo Hidráulica',
+    serviceId: 'hidraulica-boia-barrilete',
+    description: 'Bomba 2 fazendo barulho ao ligar. Revisar as duas bombas de recalque, a boia elétrica e o quadro de comando.\nLocal: casa de bombas, térreo.',
+    urgency: 'normal',
+    agreedPrice: 480,
+    scheduledDate: day(-1),
+    scheduledTime: '09:00',
+    status: 'aguardando_vistoria',
+    escrowPayment: pay('job-196', 480, {
+      status: 'retido_escrow',
+      paidAt: at(-3, 10, 5),
+      events: [ev('pago', at(-3, 10, 5), 'Pix'), ev('custodia', at(-3, 10, 5)), ev('aguardando_aprovacao', at(-1, 11, 40))],
+    }),
+    createdAt: at(-3, 9, 50),
+    updatedAt: at(-1, 11, 40),
+    approvalDeadline: at(2, 11, 40),
+    completionNotes: 'Rolamento da bomba 2 trocado e as duas bombas testadas em revezamento. Boia elétrica regulada; quadro de comando sem aquecimento.',
+    completionProofPhotos: ['bombas_recalque_revisadas.jpg', 'relatorio_bombas.pdf'],
+    contractorReviewed: false,
+    providerReviewed: false,
+  },
+
   // 3) Liberado há 5 dias — ainda na carteira do técnico ("Disponível").
   {
     id: 'job-188',
@@ -227,12 +257,17 @@ export const INITIAL_MESSAGES: Record<string, ChatMessage[]> = {
     { id: 'msg-201-3', jobId: 'job-201', ...CENTRAL, text: 'Pagamento de R$ 850,00 confirmado e guardado em garantia.', timestamp: at(-1, 15, 21) },
     { id: 'msg-201-4', jobId: 'job-201', senderId: 'user-provider-1', senderName: 'Rafael Nogueira', senderRole: 'provider', text: 'Cheguei ao condomínio e já estou no QGBT do subsolo. Aviso quando terminar.', timestamp: at(0, 8, 10) },
   ],
+  'job-196': [
+    { id: 'msg-196-1', jobId: 'job-196', ...CENTRAL, text: 'Pagamento de R$ 480,00 confirmado e guardado em garantia. A Demo Hidráulica atende amanhã às 9h.', timestamp: at(-3, 10, 6) },
+    { id: 'msg-196-2', jobId: 'job-196', ...CENTRAL, text: 'O técnico concluiu o serviço e enviou o laudo. Você tem 3 dias para aprovar ou relatar um problema; depois disso o pagamento é liberado automaticamente.', timestamp: at(-1, 11, 41) },
+  ],
   'job-202': [
     { id: 'msg-202-1', jobId: 'job-202', ...CENTRAL, text: 'Chamado recebido do Residencial Jardim das Oliveiras: troca da iluminação de emergência das escadas. Aguardando o aceite do técnico.', timestamp: at(0, 7, 46) },
   ],
 };
 
 export const INITIAL_NOTIFICATIONS: NotificationItem[] = [
+  { id: 'notif-196', userId: 'user-contractor-1', title: 'Serviço concluído — falta sua aprovação', message: 'Demo Hidráulica finalizou "Revisão preventiva das bombas de recalque" e enviou o laudo. Aprove para liberar o pagamento.', type: 'success', read: false, linkJobId: 'job-196', createdAt: at(-1, 11, 40) },
   { id: 'notif-201', userId: 'user-contractor-1', title: 'Técnico no local', message: 'Rafael (Técnica Demo Elétrica) iniciou o serviço no QGBT. O pagamento segue em custódia.', type: 'info', read: false, linkJobId: 'job-201', createdAt: at(0, 8, 10) },
   { id: 'notif-202', userId: 'user-provider-1', title: 'Novo chamado', message: 'Residencial Jardim das Oliveiras: troca da iluminação de emergência das escadas, amanhã às 14h.', type: 'info', read: false, linkJobId: 'job-202', createdAt: at(0, 7, 46) },
   { id: 'notif-188', userId: 'user-provider-1', title: 'Pagamento liberado', message: 'R$ 1.100,00 do serviço "Termografia e reaperto do painel geral" estão disponíveis na sua carteira.', type: 'payment', read: true, linkJobId: 'job-188', createdAt: at(-5, 11, 15) },

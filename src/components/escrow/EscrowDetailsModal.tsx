@@ -3,6 +3,7 @@ import { Portal } from '../common/Portal';
 import { useApp } from '../../context/AppContext';
 import { nextVisit } from '../../lib/schedule';
 import { ContractJob } from '../../types';
+import { getStatusPedido } from '../../data/status';
 import { X, Check, Copy, FlaskConical } from 'lucide-react';
 
 interface EscrowDetailsModalProps {
@@ -144,7 +145,7 @@ const EscrowDetailsModalInner: React.FC<EscrowDetailsModalProps> = ({ isOpen, on
         </div>
 
         <div className="flex-1 overflow-y-auto p-5 space-y-5">
-          {pay.status === 'em_contestacao' && (
+          {getStatusPedido(job, 'admin').key === 'em_contestacao' && (
             <div className="p-3 rounded-xl bg-amber-50 border border-amber-300 text-sm text-amber-900 flex items-start gap-2">
               <span className="font-semibold">Em contestação</span>
               <span>· {job.dispute?.reason}. O valor segue retido; a decisão é tomada na aba <strong>Contestações</strong>.</span>

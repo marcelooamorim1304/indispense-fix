@@ -7,6 +7,7 @@ import { EscrowDetailsModal } from '../escrow/EscrowDetailsModal';
 import { GatewayPanel } from './GatewayPanel';
 import { VerificationQueue } from './VerificationQueue';
 import { DisputesPanel } from './DisputesPanel';
+import { getStatusPedido, STATUS_TONE_CLASSES } from '../../data/status';
 
 type AdminTab = 'overview' | 'escrow' | 'gateway' | 'verifications' | 'disputes' | 'jobs' | 'providers' | 'condos';
 const ADMIN_TABS: Array<{ id: AdminTab; label: string }> = [
@@ -27,18 +28,6 @@ interface AdminDashboardProps {
 
 const formatBRL = (v: number) => `R$ ${v.toLocaleString('pt-BR', { minimumFractionDigits: 2 })}`;
 
-const JOB_STATUS: Record<JobStatus, { label: string; classes: string }> = {
-  triagem_indispense: { label: 'Novo', classes: 'bg-subtle text-ink-soft border-line' },
-  solicitado: { label: 'Solicitado', classes: 'bg-subtle text-ink-soft border-line' },
-  em_negociacao: { label: 'Em negociação', classes: 'bg-purple-50 text-purple-800 border-purple-200' },
-  agendado: { label: 'Agendado', classes: 'bg-blue-50 text-blue-800 border-blue-200' },
-  tecnico_a_caminho: { label: 'Técnico a caminho', classes: 'bg-blue-50 text-blue-800 border-blue-200' },
-  em_execucao: { label: 'Em execução', classes: 'bg-cyan-50 text-cyan-800 border-cyan-200' },
-  aguardando_vistoria: { label: 'Aguardando validação', classes: 'bg-amber-50 text-amber-800 border-amber-200' },
-  concluido: { label: 'Concluído', classes: 'bg-emerald-50 text-emerald-800 border-emerald-200' },
-  cancelado: { label: 'Cancelado', classes: 'bg-rose-50 text-rose-700 border-rose-200' },
-};
-
 const ESCROW_STATUS: Record<EscrowPayment['status'], { label: string; classes: string }> = {
   pendente_pagamento: { label: 'Aguardando pagamento', classes: 'bg-subtle text-muted border-line' },
   retido_escrow: { label: 'Pago – em custódia', classes: 'bg-sky-50 text-sky-700 border-sky-200' },
@@ -50,10 +39,8 @@ const ESCROW_STATUS: Record<EscrowPayment['status'], { label: string; classes: s
 
 /** Status único: pedido contestado aparece "Em contestação" em todas as listas do admin */
 const StatusPill: React.FC<{ job: ContractJob }> = ({ job }) => {
-  const s = job.escrowPayment.status === 'em_contestacao'
-    ? { label: 'Em contestação', classes: 'bg-amber-50 text-amber-800 border-amber-300 font-semibold' }
-    : JOB_STATUS[job.status] ?? JOB_STATUS.triagem_indispense;
-  return <span className={`px-2 py-0.5 rounded-md text-xs font-medium border whitespace-nowrap ${s.classes}`}>{s.label}</span>;
+  const s = getStatusPedido(job, 'admin');
+  return <span className={`px-2 py-0.5 rounded-md text-xs font-medium border whitespace-nowrap ${STATUS_TONE_CLASSES[s.tone]}`}>{s.label}</span>;
 };
 
 const EscrowPill: React.FC<{ job: ContractJob }> = ({ job }) => {
